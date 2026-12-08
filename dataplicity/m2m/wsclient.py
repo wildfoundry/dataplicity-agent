@@ -24,6 +24,8 @@ from .._version import __version__
 
 log = logging.getLogger("m2m")
 
+PONG_TIMEOUT_SECONDS = 90  # Three times Lomond's default ping interval.
+
 
 class ClientError(Exception):
     pass
@@ -187,7 +189,7 @@ class WSClient(threading.Thread):
         self.channel_callback = channel_callback
         self.control_callback = control_callback
 
-        self._closed = False
+        self._stop_event = threading.Event()
         self.identity = uuid
         self.channels = {}
         self.last_packet_time = time.time()
@@ -208,7 +210,7 @@ class WSClient(threading.Thread):
 
     @property
     def is_closed(self):
-        return self._closed
+        return self._stop_event.is_set()
 
     @property
     def open_channels(self):
@@ -216,7 +218,8 @@ class WSClient(threading.Thread):
         return self.channels.keys()
 
     def add_callback(self, command_id, callback):
-        self.callbacks[command_id].append(callback)
+        with self.callback_lock:
+            self.callbacks[command_id].append(callback)
 
     def callback(self, command_id, result):
         with self.callback_lock:
@@ -231,12 +234,14 @@ class WSClient(threading.Thread):
     def clear_callbacks(self):
         """Clear all callbacks, because they may be blocking."""
         with self.callback_lock:
-            for command_id, callbacks in self.callbacks.items():
-                for callback in callbacks:
-                    try:
-                        callback(None)
-                    except Exception:
-                        log.exception("error clearing callback")
+            pending = list(self.callbacks.values())
+            self.callbacks.clear()
+        for callbacks in pending:
+            for callback in callbacks:
+                try:
+                    callback(None)
+                except Exception:
+                    log.exception("error clearing callback")
 
     def get_channel(self, channel_no):
         # TODO: Create channels in response to packets
@@ -253,24 +258,37 @@ class WSClient(threading.Thread):
 
     def hard_close_channels(self):
         """Called when all the channels have been abruptly closed."""
-        for channel in self.channels.values():
+        channels = list(self.channels.values())
+        self.channels.clear()
+        for channel in channels:
             channel.on_close()
 
     def run(self):
         """Main websocket handling loop."""
         try:
+            if self.is_closed:
+                return
             with self.websocket:
-                for event in persist(self.websocket):
+                for event in persist(
+                    self.websocket,
+                    ping_timeout=PONG_TIMEOUT_SECONDS,
+                    exit_event=self._stop_event,
+                ):
+                    if self.is_closed:
+                        break
                     log.debug("WS %r", event)
                     try:
                         self.on_event(event)
-                    except Exception as error:
+                    except Exception:
                         log.exception("error handling websocket event")
         except (SystemExit, KeyboardInterrupt):
             log.info("exit requested")
         except Exception:
             log.exception("unhandled error from websocket")
-        self.on_close()
+        finally:
+            self._stop_event.set()
+            self.on_disconnected()
+            self.manager.on_client_close()
 
     def on_event(self, event):
         """Called when new websocket events arrive."""
@@ -278,15 +296,21 @@ class WSClient(threading.Thread):
             self.on_ready()
         elif event.name == "disconnected":
             self.on_disconnected()
+        elif event.name == "unresponsive":
+            log.warning("M2M websocket pong timed out. Reconnecting.")
         elif event.name == "binary":
             self.on_binary(event.data)
         elif event.name == "poll":
             self.sync_identity()
 
     def close(self, timeout=5):
-        self.websocket.close()
-        self._closed = True
-        self.identity = None
+        if self.is_closed:
+            return
+        self._stop_event.set()
+        session = self.websocket.session
+        if session is not None:
+            # Wake the reader even if the peer never answers a close frame.
+            session.close()
 
     def send(self, packet, *args, **kwargs):
         """Send a packet. Will encode if necessary."""

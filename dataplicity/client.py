@@ -223,7 +223,8 @@ class Client(object):
 
     def close(self):
         """Perform shutdown."""
-        pass
+        self.port_forward.close_event.set()
+        self.m2m.close()
 
     @classmethod
     def make_sync_id(cls):
