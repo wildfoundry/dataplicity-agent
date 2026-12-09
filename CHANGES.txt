@@ -1,3 +1,9 @@
+0.5.16a1
+--------
+
+Reconnect when the WebSocket peer stops responding to pings. Agent
+shutdown closes the old connection and stops forwarding and retries.
+
 0.5.13
 ------
 
