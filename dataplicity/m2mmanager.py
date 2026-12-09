@@ -104,8 +104,8 @@ class M2MManager(object):
         """Set up the m2m manager for Dataplicity."""
         url = m2m_url or constants.M2M_URL
         manager = cls(client, url, remote_directory)
-        manager.m2m_client.start()
         manager.add_terminal("shell", "bash -i")
+        manager.m2m_client.start()
         return manager
 
     def restart_agent(self):
