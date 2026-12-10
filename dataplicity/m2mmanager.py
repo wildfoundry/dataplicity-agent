@@ -186,7 +186,12 @@ class M2MManager(object):
         elif action == "open-portredirect":
             device_port = data["device_port"]
             m2m_port = data["m2m_port"]
-            self.client.port_forward.redirect_port(self.services_limiter, m2m_port, device_port)
+            if data.get("connection_history") == 1:
+                self.client.port_forward.redirect_port(
+                    self.services_limiter, m2m_port, device_port, report_dial=True
+                )
+            else:
+                self.client.port_forward.redirect_port(self.services_limiter, m2m_port, device_port)
         elif action == "reboot-device":
             self.reboot()
         elif action == "read-file":
