@@ -9,6 +9,7 @@ from __future__ import print_function
 from __future__ import unicode_literals
 
 from time import time
+import errno
 import logging
 import select
 import socket
@@ -24,13 +25,14 @@ log = logging.getLogger("pf")
 class Connection(threading.Thread):
     """Handles a single remote controlled TCP/IP connection."""
 
-    def __init__(self, limiter, close_event, channel, host_port):
+    def __init__(self, limiter, close_event, channel, host_port, report_dial=False):
         """Initialize the connection, set up callbacks."""
         super(Connection, self).__init__()
         self.limiter = limiter
         self._close_event = close_event
         self.channel = channel
         self.host_port = host_port
+        self.report_dial = report_dial
 
         self._lock = threading.RLock()
         self._start_time = time()
@@ -168,18 +170,32 @@ class Connection(threading.Thread):
             _socket.connect(self.host_port)
         except socket.timeout:
             log.error("timed out connecting to server")
+            _socket.close()
+            self._report_dial("dial_timeout")
             return False
         except IOError as e:
             log.error("IO Error when connecting, %s", e)
+            _socket.close()
+            self._report_dial("connection_refused" if e.errno == errno.ECONNREFUSED else "dial_failed")
             return False
         except Exception:
             log.exception("error connecting")
+            _socket.close()
+            self._report_dial("dial_failed")
             return False
         else:
             log.debug("connected to %s:%d", *self.host_port)
             self.socket = _socket
+            self._report_dial("connected")
             self._flush_buffer()
             return True
+
+    def _report_dial(self, result):
+        if self.report_dial:
+            try:
+                self.channel.send_control({"connector_tcp_dial": result})
+            except Exception:
+                log.debug("Could not send the TCP dial result", exc_info=True)
 
     def on_channel_data(self, data):
         """Called by m2m channel."""
@@ -334,7 +350,7 @@ class PortForwardManager(object):
             return
         service.connect(limiter, m2m_port)
 
-    def redirect_port(self, limiter, m2m_port, device_port):
+    def redirect_port(self, limiter, m2m_port, device_port, report_dial=False):
         # we need to store the reference to the Service somewhere so that
         # when the Connection starts in thread it wouldn't loose the value
         # of service variable. However, we have to remember that there may
@@ -352,6 +368,7 @@ class PortForwardManager(object):
                     close_event=self.close_event,
                     channel=channel,
                     host_port=("127.0.0.1", device_port),
+                    report_dial=report_dial,
                 ).start()
         except Exception as error:
             log.warning("unable to start portforard thread; %r", error)
