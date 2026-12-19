@@ -3,6 +3,7 @@ from __future__ import unicode_literals
 
 import json
 import logging
+import ssl
 import sys
 import threading
 import time
@@ -12,6 +13,7 @@ from lomond import WebSocket
 from lomond.constants import USER_AGENT as LOMOND_USER_AGENT
 from lomond.persist import persist
 from lomond.errors import WebSocketError
+from lomond.session import WebsocketSession
 
 from . import bencode
 from . import packets
@@ -25,6 +27,24 @@ from .._version import __version__
 log = logging.getLogger("m2m")
 
 PONG_TIMEOUT_SECONDS = 90  # Three times Lomond's default ping interval.
+
+
+class _RouterTLSSession(WebsocketSession):
+    def _wrap_socket(self, sock, host):
+        context = ssl.create_default_context()
+        if hasattr(ssl, "TLSVersion"):
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
+        else:
+            context.options |= getattr(ssl, "OP_NO_TLSv1", 0)
+            context.options |= getattr(ssl, "OP_NO_TLSv1_1", 0)
+        return context.wrap_socket(sock, server_hostname=host)
+
+
+class _RouterWebSocket(WebSocket):
+    def connect(self, **options):
+        return super(_RouterWebSocket, self).connect(
+            session_class=_RouterTLSSession, **options
+        )
 
 
 class ClientError(Exception):
@@ -185,7 +205,7 @@ class WSClient(threading.Thread):
         self.url = url
         self.remote_directory = remote_directory
         _user_agent = "Agent/{} {}".format(__version__, LOMOND_USER_AGENT)
-        self.websocket = WebSocket(url, agent=_user_agent, compress=True)
+        self.websocket = _RouterWebSocket(url, agent=_user_agent, compress=True)
         self.channel_callback = channel_callback
         self.control_callback = control_callback
 
